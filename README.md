@@ -1,10 +1,6 @@
 # Librarian Legend
 
-<!-- OWNER DESCRIPTION TEXT GOES HERE: the module owner will type/paste the
-     description of what this module is. The agent replaces this comment block
-     with that verbatim text. Everything below is written by the agent. -->
-
-_Placeholder — module description to be supplied by the owner._
+This is Librarian Legend, a VCV rack plugin. It is a multi-track recorder for VCV Rack that supports polyphonic input via its polyphonic input port. I wanted to record my live jams and live sets with VCV Rack, but didn't have an accessible way of doing so, so I made this multi-track recorder. It was vibe coded with AI, open code specifically. I am not a software developer and I do not claim to be. If you are a user, then feel free to enjoy this plugin and report any bugs or errors that you find. And if you are a developer and you feel you can make a meaningful improvement to this plugin, then feel free to submit your contribution for review.
 
 A Warrior Audio Labs multi-track recorder for VCV Rack, built
 RackAccess-first: record up to 16 polyphonic stems plus a stereo master mix
