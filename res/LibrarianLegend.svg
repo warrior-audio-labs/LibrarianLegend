@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="43mm" height="139.5mm" viewBox="0 0 43 139.5">
+  <rect width="43" height="139.5" fill="#1f2630"/>
+  <text x="4" y="7" font-family="Arial, sans-serif" font-size="4.5" fill="#f2f2f2">Librarian Legend</text>
+  <text x="4" y="12" font-family="Arial, sans-serif" font-size="2.2" fill="#d0d7de">Warrior Audio Labs multi-track recorder</text>
+  <text x="4" y="19" font-family="Arial, sans-serif" font-size="2.0" fill="#d8dee4">Transport</text>
+  <text x="4" y="52" font-family="Arial, sans-serif" font-size="2.0" fill="#d8dee4">Tempo</text>
+  <text x="4" y="63" font-family="Arial, sans-serif" font-size="2.0" fill="#d8dee4">Timed record / auto-stop</text>
+  <text x="31.5" y="66.5" font-family="Arial, sans-serif" font-size="1.8" fill="#d8dee4">Auto-stop</text>
+  <text x="4" y="74" font-family="Arial, sans-serif" font-size="2.0" fill="#d8dee4">Recording / Monitor</text>
+</svg>

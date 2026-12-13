@@ -1,0 +1,27 @@
+{
+  "slug": "LibrarianLegend",
+  "name": "Librarian Legend",
+  "version": "2.0.0",
+  "license": "GPL-3.0-or-later",
+  "brand": "Warrior Audio Labs",
+  "author": "Warrior Audio Labs",
+  "authorEmail": "",
+  "authorUrl": "https://github.com/warrior-audio-labs",
+  "pluginUrl": "https://github.com/warrior-audio-labs/LibrarianLegend",
+  "manualUrl": "https://github.com/warrior-audio-labs/LibrarianLegend",
+  "sourceUrl": "https://github.com/warrior-audio-labs/LibrarianLegend",
+  "donateUrl": "",
+  "changelogUrl": "",
+  "modules": [
+    {
+      "slug": "LibrarianLegend",
+      "name": "Librarian Legend",
+      "description": "Accessible multi-track live-set recorder for RackAccess.",
+      "tags": [
+        "Recorder",
+        "Utility",
+        "Polyphonic"
+      ]
+    }
+  ]
+}
