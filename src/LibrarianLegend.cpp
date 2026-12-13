@@ -9,6 +9,9 @@
 #include <ctime>
 #include <string>
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include <direct.h>
+#endif
 #include <thread>
 #include <vector>
 
@@ -271,10 +274,22 @@ struct LibrarianLegend : Module {
 	static std::string timestampString() {
 		std::time_t t = std::time(nullptr);
 		std::tm tm{};
+#if defined(_WIN32)
+		localtime_s(&tm, &t);
+#else
 		localtime_r(&t, &tm);
+#endif
 		char buf[64];
 		std::strftime(buf, sizeof(buf), "%Y-%m-%d_%H-%M-%S", &tm);
 		return std::string(buf);
+	}
+
+	static bool makeDir(const std::string& path) {
+#if defined(_WIN32)
+		return _mkdir(path.c_str()) == 0;
+#else
+		return ::mkdir(path.c_str(), 0755) == 0;
+#endif
 	}
 
 	static bool fileExists(const std::string& path) {
@@ -414,7 +429,7 @@ struct LibrarianLegend : Module {
 		for (int n = 2; n < 1000 && fileExists(takeDir); n++) {
 			takeDir = takeDirBase + "_" + std::to_string(n);
 		}
-		if (fileExists(takeDir) || ::mkdir(takeDir.c_str(), 0755) != 0) {
+		if (fileExists(takeDir) || !makeDir(takeDir)) {
 			error = "Error: cannot create take folder";
 			return false;
 		}
