@@ -1,7 +1,7 @@
 {
   "slug": "LibrarianLegend",
   "name": "Librarian Legend",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "license": "GPL-3.0-or-later",
   "brand": "Warrior Audio Labs",
   "author": "Warrior Audio Labs",
@@ -17,6 +17,16 @@
       "slug": "LibrarianLegend",
       "name": "Librarian Legend",
       "description": "Accessible multi-track live-set recorder for RackAccess.",
+      "tags": [
+        "Recorder",
+        "Utility",
+        "Polyphonic"
+      ]
+    },
+    {
+      "slug": "LibrarianLegendExpander",
+      "name": "Librarian Legend Expander",
+      "description": "Left-side expander for Librarian Legend adding a second 16-channel poly input for 32-stem recording.",
       "tags": [
         "Recorder",
         "Utility",

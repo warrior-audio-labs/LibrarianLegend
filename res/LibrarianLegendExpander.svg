@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="128.5mm" viewBox="0 0 30 128.5">
+<rect width="30" height="128.5" fill="#1f2630"/>
+<rect x="0.3" y="0.3" width="29.4" height="127.9" fill="none" stroke="#4a5560"/>
+<text x="15" y="10" font-family="Arial, sans-serif" font-size="3.2" fill="#f0f0f0" text-anchor="middle" font-weight="bold">Librarian</text>
+<text x="15" y="14.5" font-family="Arial, sans-serif" font-size="3.2" fill="#f0f0f0" text-anchor="middle" font-weight="bold">Legend</text>
+<text x="15" y="19" font-family="Arial, sans-serif" font-size="2.4" fill="#d7dde2" text-anchor="middle">Expander</text>
+<text x="15" y="57" font-family="Arial, sans-serif" font-size="2.2" fill="#d7dde2" text-anchor="middle">Stems 17-32</text>
+<text x="15" y="83" font-family="Arial, sans-serif" font-size="1.9" fill="#d7dde2" text-anchor="middle">Place left of</text>
+<text x="15" y="86.5" font-family="Arial, sans-serif" font-size="1.9" fill="#d7dde2" text-anchor="middle">Librarian Legend</text>
+</svg>

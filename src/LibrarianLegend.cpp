@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include "LibrarianLegendExpanderMessages.hpp"
 #include <osdialog.h>
 
 #include <algorithm>
@@ -19,6 +20,8 @@ static inline float llSan(float v) { return std::isfinite(v) ? v : 0.f; }
 
 struct LibrarianLegend : Module {
 	static constexpr int STEMS = 16;
+	static constexpr int EXP_STEMS = 16;
+	static constexpr int TOTAL_STEMS = STEMS + EXP_STEMS;
 
 	enum ParamId {
 		ARM_PARAM,
@@ -64,7 +67,8 @@ struct LibrarianLegend : Module {
 	struct StartRequest {
 		std::string outputFolder;
 		std::string baseName;
-		bool stemEnabled[STEMS] = {};
+		bool stemEnabled[TOTAL_STEMS] = {};
+		std::string stemNames[TOTAL_STEMS] = {};
 		bool recordStems = true;
 		bool recordMaster = false;
 		bool embedTempo = true;
@@ -100,6 +104,20 @@ struct LibrarianLegend : Module {
 			setStatus("Recording name set");
 		}
 	}
+	bool stemRenamePending = false;
+	int stemRenamePendingStem = -1;
+	std::string stemRenamePendingText;
+	rack::WeakPtr<ui::TextField> stemRenameFieldPtr;
+	void commitPendingStemRename() {
+		if (!stemRenamePending)
+			return;
+		stemRenamePending = false;
+		stemRenameFieldPtr.set(NULL);
+		if (stemRenamePendingStem >= 0)
+			commitStemRename(stemRenamePendingStem, stemRenamePendingText);
+		stemRenamePendingStem = -1;
+		stemRenamePendingText.clear();
+	}
 	std::atomic<RecState> recState{STATE_STOPPED};
 
 	// MIDI learn (v1 scope)
@@ -132,7 +150,8 @@ struct LibrarianLegend : Module {
 	bool recordingStems = true;
 	bool recordingMaster = false;
 	std::atomic<bool> bufferOverflowed{false};
-	bool stemEnabled[STEMS] = {};
+	bool stemEnabled[TOTAL_STEMS] = {};
+	std::string stemNames[TOTAL_STEMS] = {};
 
 	// Worker control
 	std::mutex controlMutex;
@@ -141,9 +160,9 @@ struct LibrarianLegend : Module {
 	bool stopRequested = false;
 	StartRequest pendingStart;
 
-	FILE* stemFiles[STEMS] = {};
+	FILE* stemFiles[TOTAL_STEMS] = {};
 	FILE* masterFile = nullptr;
-	uint32_t stemDataBytes[STEMS] = {};
+	uint32_t stemDataBytes[TOTAL_STEMS] = {};
 	uint32_t masterDataBytes = 0;
 	uint32_t framesWritten = 0;
 	bool embedTempo = true;
@@ -198,12 +217,17 @@ struct LibrarianLegend : Module {
 		configOutput(MONITOR_LEFT_OUTPUT, "Monitor left output");
 		configOutput(MONITOR_RIGHT_OUTPUT, "Monitor right output");
 
-		for (int i = 0; i < STEMS; i++) stemEnabled[i] = true;
-		pendingInterleaved.reserve((STEMS + 2) * 2048);
+		for (int i = 0; i < TOTAL_STEMS; i++) stemEnabled[i] = true;
+		pendingInterleaved.reserve((TOTAL_STEMS + 2) * 2048);
+		// Expander message buffers (left expander writes producer, we read consumer).
+		leftExpander.producerMessage = new LibrarianExpToMainMsg();
+		leftExpander.consumerMessage = new LibrarianExpToMainMsg();
 		writerThread = std::thread([this]() { workerLoop(); });
 	}
 
 	~LibrarianLegend() override {
+		delete (LibrarianExpToMainMsg*) leftExpander.producerMessage;
+		delete (LibrarianExpToMainMsg*) leftExpander.consumerMessage;
 		requestStopRecording();
 		workerStop.store(true);
 		controlCv.notify_all();
@@ -318,6 +342,100 @@ struct LibrarianLegend : Module {
 		return out;
 	}
 
+	// ---- 32-channel expander + stem naming (amendment 2026-12-15) ----
+	bool expanderLinked() const {
+		Module* m = leftExpander.module;
+		return m && m->model == modelLibrarianLegendExpander;
+	}
+	LibrarianExpToMainMsg* expConsumer() {
+		return expanderLinked() ? (LibrarianExpToMainMsg*) leftExpander.consumerMessage : nullptr;
+	}
+	int expanderChannels() {
+		auto* msg = expConsumer();
+		return msg ? clamp(msg->channels, 0, EXP_STEMS) : 0;
+	}
+	static std::string sanitizeStemName(const std::string& s) {
+		std::string out;
+		for (char c : s) {
+			unsigned char uc = (unsigned char) c;
+			if (uc < 32 || uc == 127 || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+				out.push_back('-');
+			else
+				out.push_back(c);
+		}
+		while (!out.empty() && out.back() == ' ') out.pop_back();
+		while (!out.empty() && out.front() == ' ') out.erase(out.begin());
+		if (out.size() > 48) {
+			out.resize(48);
+			while (!out.empty() && out.back() == ' ') out.pop_back();
+		}
+		return out;
+	}
+	std::string stemFileBase(int i, std::vector<std::string>& used) {
+		std::string base = sanitizeStemName(stemNames[i]);
+		if (base.empty()) {
+			char buf[32];
+			std::snprintf(buf, sizeof(buf), "Stem %02d", i + 1);
+			base = buf;
+		}
+		std::string candidate = base;
+		for (int n = 2; ; n++) {
+			bool dup = false;
+			for (auto& u : used) if (u == candidate) { dup = true; break; }
+			if (!dup) break;
+			candidate = base + " (" + std::to_string(n) + ")";
+		}
+		used.push_back(candidate);
+		return candidate;
+	}
+	void commitStemRename(int i, const std::string& raw) {
+		if (i < 0 || i >= TOTAL_STEMS) return;
+		std::string n = sanitizeStemName(raw);
+		if (n == stemNames[i]) return;
+		json_t* oldJ = toJson();
+		stemNames[i] = n;
+		history::ModuleChange* h = new history::ModuleChange;
+		h->name = "rename stem";
+		h->moduleId = id;
+		h->oldModuleJ = oldJ;
+		h->newModuleJ = toJson();
+		APP->history->push(h);
+	}
+	bool importFd16StemNames(const std::string& path, int& applied) {
+		applied = 0;
+		json_error_t err;
+		json_t* rootJ = json_load_file(path.c_str(), 0, &err);
+		if (!rootJ) return false;
+		std::vector<std::string> names;
+		if (json_t* chJ = json_object_get(rootJ, "channels"); chJ && json_is_array(chJ)) {
+			for (size_t i = 0; i < json_array_size(chJ); i++) {
+				json_t* one = json_array_get(chJ, i);
+				json_t* nJ = (one && json_is_object(one)) ? json_object_get(one, "name") : nullptr;
+				names.push_back(nJ && json_is_string(nJ) ? json_string_value(nJ) : "");
+			}
+		} else if (json_t* cnJ = json_object_get(rootJ, "channelNames"); cnJ && json_is_array(cnJ)) {
+			for (size_t i = 0; i < json_array_size(cnJ); i++) {
+				json_t* v = json_array_get(cnJ, i);
+				names.push_back(v && json_is_string(v) ? json_string_value(v) : "");
+			}
+		}
+		json_decref(rootJ);
+		if (names.empty()) return false;
+		json_t* oldJ = toJson();
+		int n = std::min<int>((int) names.size(), STEMS);
+		for (int i = 0; i < n; i++) {
+			stemNames[i] = sanitizeStemName(names[(size_t) i]);
+			applied++;
+		}
+		history::ModuleChange* h = new history::ModuleChange;
+		h->name = "import FD16 stem names";
+		h->moduleId = id;
+		h->oldModuleJ = oldJ;
+		h->newModuleJ = toJson();
+		APP->history->push(h);
+		return applied > 0;
+	}
+
 	static void writeLE16(FILE* f, uint16_t v) {
 		fputc(v & 0xff, f); fputc((v >> 8) & 0xff, f);
 	}
@@ -378,7 +496,7 @@ struct LibrarianLegend : Module {
 	}
 
 	void closeAllFiles() {
-		for (int i = 0; i < STEMS; i++) {
+		for (int i = 0; i < TOTAL_STEMS; i++) {
 			if (stemFiles[i]) {
 				finalizeWav(stemFiles[i], 1, sampleRate.load(), bitDepth, stemDataBytes[i], embedTempo, recordBpm);
 				stemFiles[i] = nullptr;
@@ -434,7 +552,7 @@ struct LibrarianLegend : Module {
 			return false;
 		}
 
-		for (int i = 0; i < STEMS; i++) {
+		for (int i = 0; i < TOTAL_STEMS; i++) {
 			stemFiles[i] = nullptr;
 			stemDataBytes[i] = 0;
 		}
@@ -444,10 +562,25 @@ struct LibrarianLegend : Module {
 
 		bool ok = true;
 		if (req.recordStems) {
-			for (int i = 0; i < STEMS; i++) {
+			std::vector<std::string> usedNames;
+			usedNames.push_back("Master Mix");
+			for (int i = 0; i < TOTAL_STEMS; i++) {
 				if (!req.stemEnabled[i]) continue;
-				char name[64]; std::snprintf(name, sizeof(name), "Stem %02d.wav", i + 1);
-				std::string path = joinPath(takeDir, name);
+				std::string fileBase = sanitizeStemName(req.stemNames[i]);
+				if (fileBase.empty()) {
+					char buf[32];
+					std::snprintf(buf, sizeof(buf), "Stem %02d", i + 1);
+					fileBase = buf;
+				}
+				std::string candidate = fileBase;
+				for (int dupN = 2; ; dupN++) {
+					bool dup = false;
+					for (auto& u : usedNames) if (u == candidate) { dup = true; break; }
+					if (!dup) break;
+					candidate = fileBase + " (" + std::to_string(dupN) + ")";
+				}
+				usedNames.push_back(candidate);
+				std::string path = joinPath(takeDir, candidate + ".wav");
 				stemFiles[i] = std::fopen(path.c_str(), "wb");
 				if (!stemFiles[i]) { ok = false; error = "Error: cannot open WAV files"; break; }
 				writeWavHeader(stemFiles[i], 1, sampleRate.load(), bitDepth, 0);
@@ -475,22 +608,22 @@ struct LibrarianLegend : Module {
 			local.swap(pendingInterleaved);
 			pendingFrames = 0;
 			pendingInterleaved.clear();
-			pendingInterleaved.reserve((STEMS + 2) * 2048);
+			pendingInterleaved.reserve((TOTAL_STEMS + 2) * 2048);
 		}
 		if (local.empty()) return;
-		size_t frameSize = (STEMS + 2);
+		size_t frameSize = (TOTAL_STEMS + 2);
 		size_t frames = local.size() / frameSize;
 		for (size_t i = 0; i < frames; i++) {
 			size_t base = i * frameSize;
-			for (int s = 0; s < STEMS; s++) {
+			for (int s = 0; s < TOTAL_STEMS; s++) {
 				if (stemFiles[s]) {
 					writeSample(stemFiles[s], local[base + s]);
 					stemDataBytes[s] += (bitDepth / 8);
 				}
 			}
 			if (masterFile) {
-				writeSample(masterFile, local[base + STEMS + 0]);
-				writeSample(masterFile, local[base + STEMS + 1]);
+				writeSample(masterFile, local[base + TOTAL_STEMS + 0]);
+				writeSample(masterFile, local[base + TOTAL_STEMS + 1]);
 				masterDataBytes += 2 * (bitDepth / 8);
 			}
 			framesWritten++;
@@ -631,7 +764,10 @@ struct LibrarianLegend : Module {
 		StartRequest req;
 		req.outputFolder = outputFolder;
 		req.baseName = baseName.empty() ? "Take" : baseName;
-		for (int i = 0; i < STEMS; i++) req.stemEnabled[i] = stemEnabled[i];
+		for (int i = 0; i < TOTAL_STEMS; i++) {
+			req.stemEnabled[i] = stemEnabled[i];
+			req.stemNames[i] = stemNames[i];
+		}
 		req.recordStems = recStems;
 		req.recordMaster = recMaster;
 		req.embedTempo = params[EMBED_TEMPO_METADATA_PARAM].getValue() > 0.5f;
@@ -774,6 +910,11 @@ struct LibrarianLegend : Module {
 		for (int c = 0; c < ch; c++) peak = std::max(peak, std::fabs(llSan(inputs[POLY_STEM_INPUT].getVoltage(c))));
 		peak = std::max(peak, std::fabs(llSan(inputs[MASTER_LEFT_INPUT].getVoltage())));
 		peak = std::max(peak, std::fabs(llSan(inputs[MASTER_RIGHT_INPUT].getVoltage())));
+		if (auto* expMsg = expConsumer()) {
+			int expCh = clamp(expMsg->channels, 0, EXP_STEMS);
+			for (int c = 0; c < expCh; c++)
+				peak = std::max(peak, std::fabs(llSan(expMsg->samples[c])));
+		}
 		float thresh = 5.f * std::pow(10.f, (float) autoStartDb / 20.f);
 		if (peak > thresh) {
 			if (!autoLatched) {
@@ -873,7 +1014,7 @@ struct LibrarianLegend : Module {
 			}
 			return;
 		}
-		for (int i = 0; i < STEMS; i++) pendingInterleaved.push_back(stems[i]);
+		for (int i = 0; i < TOTAL_STEMS; i++) pendingInterleaved.push_back(stems[i]);
 		pendingInterleaved.push_back(masterL);
 		pendingInterleaved.push_back(masterR);
 		pendingFrames++;
@@ -901,19 +1042,21 @@ struct LibrarianLegend : Module {
 
 	int enabledStemCount() const {
 		int n = 0;
-		for (int i = 0; i < STEMS; i++) if (stemEnabled[i]) n++;
+		for (int i = 0; i < TOTAL_STEMS; i++) if (stemEnabled[i]) n++;
 		return n;
 	}
 
 	void enableAllStems() {
-		for (int i = 0; i < STEMS; i++) stemEnabled[i] = true;
+		for (int i = 0; i < TOTAL_STEMS; i++) stemEnabled[i] = true;
 	}
 	void disableAllStems() {
-		for (int i = 0; i < STEMS; i++) stemEnabled[i] = false;
+		for (int i = 0; i < TOTAL_STEMS; i++) stemEnabled[i] = false;
 	}
 	void enableOnlyConnectedStems() {
 		int channels = inputs[POLY_STEM_INPUT].getChannels();
-		for (int i = 0; i < STEMS; i++) stemEnabled[i] = (i < channels);
+		int expCh = expanderChannels();
+		for (int i = 0; i < TOTAL_STEMS; i++)
+			stemEnabled[i] = i < STEMS ? (i < channels) : ((i - STEMS) < expCh);
 	}
 
 	void resetSettings() {
@@ -939,6 +1082,7 @@ struct LibrarianLegend : Module {
 		params[RECORD_LENGTH_BARS_PARAM].setValue(0.f);
 		params[RECORD_LENGTH_BEATS_PARAM].setValue(0.f);
 		params[RECORD_AUTO_STOP_PARAM].setValue(0.f);
+		for (int i = 0; i < TOTAL_STEMS; i++) stemNames[i].clear();
 		enableAllStems();
 		clearMidiMaps();
 		setStatus("Settings reset");
@@ -951,8 +1095,11 @@ struct LibrarianLegend : Module {
 		json_object_set_new(rootJ, "bitDepth", json_integer(bitDepth));
 		json_object_set_new(rootJ, "autoStartDb", json_integer(autoStartDb));
 		json_t* stemsJ = json_array();
-		for (int i = 0; i < STEMS; i++) json_array_append_new(stemsJ, json_boolean(stemEnabled[i]));
+		for (int i = 0; i < TOTAL_STEMS; i++) json_array_append_new(stemsJ, json_boolean(stemEnabled[i]));
 		json_object_set_new(rootJ, "stemEnabled", stemsJ);
+		json_t* namesJ = json_array();
+		for (int i = 0; i < TOTAL_STEMS; i++) json_array_append_new(namesJ, json_string(stemNames[i].c_str()));
+		json_object_set_new(rootJ, "stemNames", namesJ);
 		json_object_set_new(rootJ, "mapArm", midiMapToJson(mapArm));
 		json_object_set_new(rootJ, "mapRecord", midiMapToJson(mapRecord));
 		json_object_set_new(rootJ, "mapStop", midiMapToJson(mapStop));
@@ -976,12 +1123,19 @@ struct LibrarianLegend : Module {
 		}
 		json_t* stemsJ = json_object_get(rootJ, "stemEnabled");
 		if (stemsJ && json_is_array(stemsJ)) {
-			for (int i = 0; i < STEMS; i++) {
+			for (int i = 0; i < TOTAL_STEMS; i++) {
 				json_t* e = json_array_get(stemsJ, i);
 				stemEnabled[i] = e ? json_boolean_value(e) : true;
 			}
 		} else {
 			enableAllStems();
+		}
+		json_t* namesJ = json_object_get(rootJ, "stemNames");
+		if (namesJ && json_is_array(namesJ)) {
+			for (int i = 0; i < TOTAL_STEMS; i++) {
+				json_t* v = json_array_get(namesJ, i);
+				stemNames[i] = (v && json_is_string(v)) ? sanitizeStemName(json_string_value(v)) : "";
+			}
 		}
 		midiMapFromJson(json_object_get(rootJ, "mapArm"), mapArm);
 		midiMapFromJson(json_object_get(rootJ, "mapRecord"), mapRecord);
@@ -1064,11 +1218,16 @@ struct LibrarianLegend : Module {
 		float mon = clamp(params[MONITOR_LEVEL_PARAM].getValue(), 0.f, 2.f);
 
 		// Read stems
-		float stems[STEMS] = {};
+		float stems[TOTAL_STEMS] = {};
 		int channels = inputs[POLY_STEM_INPUT].getChannels();
 		for (int i = 0; i < STEMS; i++) {
 			if (i < channels) stems[i] = inputs[POLY_STEM_INPUT].getVoltage(i) * trim;
 			else stems[i] = 0.f;
+		}
+		if (auto* expMsg = expConsumer()) {
+			int expCh = clamp(expMsg->channels, 0, EXP_STEMS);
+			for (int c = 0; c < expCh; c++)
+				stems[STEMS + c] = llSan(expMsg->samples[c]) * trim;
 		}
 
 		float masterL = inputs[MASTER_LEFT_INPUT].getVoltage() * trim;
@@ -1084,7 +1243,7 @@ struct LibrarianLegend : Module {
 			// simple stems mix (only enabled/recorded stems)
 			float mix = 0.f;
 			int n = 0;
-			for (int i = 0; i < STEMS; i++) {
+			for (int i = 0; i < TOTAL_STEMS; i++) {
 				if (!stemEnabled[i]) continue;
 				mix += stems[i];
 				n++;
@@ -1158,6 +1317,7 @@ struct LibrarianLegendWidget : ModuleWidget {
 		ModuleWidget::step();
 		if (auto* m = dynamic_cast<LibrarianLegend*>(module)) {
 			m->commitPendingRename();
+			m->commitPendingStemRename();
 			std::string msg;
 			{
 				std::lock_guard<std::mutex> lock(m->statusMutex);
@@ -1228,15 +1388,80 @@ struct LibrarianLegendWidget : ModuleWidget {
 			sub->addChild(createMenuItem("24-bit (default)", m->bitDepth == 24 ? "Selected" : "", [=]() { m->bitDepth = 24; }));
 			sub->addChild(createMenuItem("16-bit", m->bitDepth == 16 ? "Selected" : "", [=]() { m->bitDepth = 16; }));
 		}));
-		menu->addChild(createSubmenuItem("Recorded stems", string::f("%d/%d", m->enabledStemCount(), LibrarianLegend::STEMS), [=](Menu* sub) {
+		menu->addChild(createSubmenuItem("Recorded stems", string::f("%d/%d", m->enabledStemCount(), LibrarianLegend::TOTAL_STEMS), [=](Menu* sub) {
 			sub->addChild(createMenuItem("Enable all stems", "", [=]() { m->enableAllStems(); m->setStatus("All stems enabled"); }));
 			sub->addChild(createMenuItem("Disable all stems", "", [=]() { m->disableAllStems(); m->setStatus("All stems disabled"); }));
 			sub->addChild(createMenuItem("Record only connected stems", "", [=]() { m->enableOnlyConnectedStems(); m->setStatus("Recorded stems set to connected inputs"); }));
 			sub->addChild(new MenuSeparator);
-			for (int i = 0; i < LibrarianLegend::STEMS; i++) {
+			for (int i = 0; i < LibrarianLegend::TOTAL_STEMS; i++) {
 				std::string label = string::f("Stem %02d", i + 1);
+				if (!m->stemNames[i].empty()) label += ": " + m->stemNames[i];
 				bool en = m->stemEnabled[i];
 				sub->addChild(createMenuItem(label, en ? "On" : "Off", [=]() { m->stemEnabled[i] = !m->stemEnabled[i]; }));
+			}
+		}));
+
+		struct StemNameField : ui::TextField {
+			LibrarianLegend* module = nullptr;
+			int stem = -1;
+			void onChange(const ChangeEvent& e) override {
+				ui::TextField::onChange(e);
+				if (module && stem >= 0) {
+					module->stemRenamePending = true;
+					module->stemRenamePendingStem = stem;
+					module->stemRenamePendingText = text;
+					module->stemRenameFieldPtr = this;
+				}
+			}
+			void onSelectKey(const event::SelectKey& e) override {
+				if (e.action == GLFW_PRESS && (e.key == GLFW_KEY_ENTER || e.key == GLFW_KEY_KP_ENTER)) {
+					if (module && stem >= 0) {
+						module->stemRenamePending = false;
+						module->stemRenameFieldPtr.set(NULL);
+						module->commitStemRename(stem, text);
+						module->setStatus(string::f("Stem %02d renamed", stem + 1));
+					}
+					ui::MenuOverlay* overlay = getAncestorOfType<ui::MenuOverlay>();
+					if (overlay) overlay->requestDelete();
+					e.consume(this); return;
+				}
+				if (e.key == GLFW_KEY_ESCAPE) {
+					if (module) {
+						module->stemRenamePending = false;
+						module->stemRenameFieldPtr.set(NULL);
+					}
+					ui::MenuOverlay* overlay = getAncestorOfType<ui::MenuOverlay>();
+					if (overlay) overlay->requestDelete();
+					e.consume(this); return;
+				}
+				ui::TextField::onSelectKey(e);
+			}
+		};
+		menu->addChild(createSubmenuItem("Stem Names", "", [=](Menu* sub) {
+			sub->addChild(createMenuItem("Import stem names from FD16 mixer config...", "", [=]() {
+				char* path = osdialog_file(OSDIALOG_OPEN, NULL, "fd16-mixer-config.json", NULL);
+				if (path) {
+					int applied = 0;
+					if (m->importFd16StemNames(path, applied))
+						m->setStatus(string::f("Imported %d stem names from FD16 mixer config", applied));
+					else
+						m->setStatus("Error: no stem names found in config");
+					free(path);
+				}
+			}));
+			sub->addChild(new MenuSeparator);
+			for (int i = 0; i < LibrarianLegend::TOTAL_STEMS; i++) {
+				std::string label = string::f("Stem %02d", i + 1);
+				if (!m->stemNames[i].empty()) label += ": " + m->stemNames[i];
+				sub->addChild(createSubmenuItem(label, "", [=](Menu* sub2) {
+					StemNameField* f = new StemNameField;
+					f->box.size.x = 220.f;
+					f->module = m;
+					f->stem = i;
+					f->text = m->stemNames[i];
+					f->placeholder = string::f("Stem %02d name (blank = Stem %02d)", i + 1, i + 1);
+					sub2->addChild(f);
+				}));
 			}
 		}));
 
