@@ -1469,8 +1469,7 @@ struct LibrarianLegendWidget : ModuleWidget {
 			for (int i = 0; i < LibrarianLegend::TOTAL_STEMS; i++) {
 				std::string label = string::f("Stem %02d", i + 1);
 				if (!m->stemNames[i].empty()) label += ": " + m->stemNames[i];
-				bool en = m->stemEnabled[i];
-				sub->addChild(createMenuItem(label, en ? "On" : "Off", [=]() { m->stemEnabled[i] = !m->stemEnabled[i]; }));
+				sub->addChild(createCheckMenuItem(label, "", [=]() { return m->stemEnabled[i]; }, [=]() { m->stemEnabled[i] = !m->stemEnabled[i]; }));
 			}
 		}));
 
