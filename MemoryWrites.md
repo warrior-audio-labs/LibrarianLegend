@@ -121,3 +121,4 @@
   names from FD16 mixer-config JSON). Full record:
   Librarian_Legend_32Ch_Expander_Stem_Names_Amendment.md.
   Build only on owner go-ahead.
+- 32CH EXPANDER + STEM NAMING BUILD COMPLETE+PUBLISHED 2026-12-15: v2.1.0. Left expander (new model LibrarianLegendExpander, own poly input, double-buffered SDK message, at most 1-sample bank skew) -> stems 17-32 files sample-aligned in same take folder; stems 17-32 join monitor mix + auto-start detection (owner decisions). Stem names per stem (32) persisted patch/config JSON, sanitised (illegal chars -> '-', cap 48, dedupe, fallback Stem NN), rename via menu text fields with deferred-commit pattern (scanner RS-W06 fix), FD16 mixer-config import (channels[].name / channelNames). Clean build; Rack Scanner 0 warnings. Hash-verified install ad4bb035...c597f8; copies to test-build (Librarian legend/) + live-machine (LibrarianLegend/); GitHub v2.1.0 4 assets. In Battlestation v1.9.10.

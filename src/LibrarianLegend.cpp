@@ -1,5 +1,6 @@
 #include "plugin.hpp"
 #include "LibrarianLegendExpanderMessages.hpp"
+#include "MantraBridge.hpp"
 #include <osdialog.h>
 
 #include <algorithm>
@@ -94,14 +95,35 @@ struct LibrarianLegend : Module {
 	bool renamePending = false;
 	std::string renamePendingText;
 	rack::WeakPtr<ui::TextField> renameFieldPtr;
+
+	mantra::MantraBridge bridge;
+	bool bridgeCapsWritten = false;
+	void commitBaseName(const std::string& raw) {
+		std::string n = sanitizeName(raw);
+		if (n.empty())
+			n = "Take";
+		if (n == baseName)
+			return;
+		json_t* oldJ = toJson();
+		baseName = n;
+		history::ModuleChange* h = new history::ModuleChange;
+		h->name = "rename recording";
+		h->moduleId = id;
+		h->oldModuleJ = oldJ;
+		h->newModuleJ = toJson();
+		APP->history->push(h);
+		bridge.setTarget("recording", 1, baseName);
+		bridge.writeNames();
+		setStatus("Recording name set");
+	}
+
 	void commitPendingRename() {
 		if (!renamePending)
 			return;
 		renamePending = false;
 		renameFieldPtr.set(NULL);
 		if (!renamePendingText.empty()) {
-			baseName = renamePendingText;
-			setStatus("Recording name set");
+			commitBaseName(renamePendingText);
 		}
 	}
 	bool stemRenamePending = false;
@@ -222,10 +244,13 @@ struct LibrarianLegend : Module {
 		// Expander message buffers (left expander writes producer, we read consumer).
 		leftExpander.producerMessage = new LibrarianExpToMainMsg();
 		leftExpander.consumerMessage = new LibrarianExpToMainMsg();
+		initBridge();
 		writerThread = std::thread([this]() { workerLoop(); });
 	}
 
 	~LibrarianLegend() override {
+		bridge.removeNames();
+		bridge.removeCaps();
 		delete (LibrarianExpToMainMsg*) leftExpander.producerMessage;
 		delete (LibrarianExpToMainMsg*) leftExpander.consumerMessage;
 		requestStopRecording();
@@ -388,6 +413,43 @@ struct LibrarianLegend : Module {
 		used.push_back(candidate);
 		return candidate;
 	}
+	void syncBridgeNames() {
+		bridge.setTarget("recording", 1, baseName);
+		for (int i = 0; i < TOTAL_STEMS; i++)
+			bridge.setTarget("stem", i + 1, stemNames[i]);
+		bridge.writeNames();
+	}
+
+	void initBridge() {
+		bridge.init(this, "LibrarianLegend", "LibrarianLegend", "Librarian Legend");
+		bridge.renameKinds = {"recording", "stem"};
+		bridge.invokeActions = {};
+		bridge.onRename = [this](const std::string& kind, int index, const std::string& name, int /*contextIndex*/) -> std::string {
+			if (kind == "recording") {
+				if (index != 1) throw std::runtime_error("Recording name index out of range.");
+				std::string n = sanitizeName(name);
+				if (n.empty()) n = "Take";
+				if (n == baseName) return string::f("Recording name is already %s.", n.c_str());
+				commitBaseName(n);
+				return string::f("Renamed recording to %s.", baseName.c_str());
+			}
+			if (kind == "stem") {
+				int i = index - 1;
+				if (i < 0 || i >= TOTAL_STEMS) throw std::runtime_error("Stem out of range.");
+				std::string n = sanitizeStemName(name);
+				if (n == stemNames[i])
+					return n.empty() ? string::f("Stem %d name already cleared.", index) : string::f("Stem %d is already called %s.", index, n.c_str());
+				commitStemRename(i, n);
+				return n.empty() ? string::f("Cleared stem %d name.", index) : string::f("Renamed stem %d to %s.", index, n.c_str());
+			}
+			throw std::runtime_error("Unknown rename target.");
+		};
+		bridge.onInvoke = [](const std::string& /*action*/) -> std::string {
+			throw std::runtime_error("No actions are available for this module.");
+		};
+		syncBridgeNames();
+	}
+
 	void commitStemRename(int i, const std::string& raw) {
 		if (i < 0 || i >= TOTAL_STEMS) return;
 		std::string n = sanitizeStemName(raw);
@@ -400,6 +462,8 @@ struct LibrarianLegend : Module {
 		h->oldModuleJ = oldJ;
 		h->newModuleJ = toJson();
 		APP->history->push(h);
+		bridge.setTarget("stem", i + 1, stemNames[i]);
+		bridge.writeNames();
 	}
 	bool importFd16StemNames(const std::string& path, int& applied) {
 		applied = 0;
@@ -427,6 +491,7 @@ struct LibrarianLegend : Module {
 			stemNames[i] = sanitizeStemName(names[(size_t) i]);
 			applied++;
 		}
+		syncBridgeNames();
 		history::ModuleChange* h = new history::ModuleChange;
 		h->name = "import FD16 stem names";
 		h->moduleId = id;
@@ -1085,6 +1150,7 @@ struct LibrarianLegend : Module {
 		for (int i = 0; i < TOTAL_STEMS; i++) stemNames[i].clear();
 		enableAllStems();
 		clearMidiMaps();
+		syncBridgeNames();
 		setStatus("Settings reset");
 	}
 
@@ -1145,6 +1211,7 @@ struct LibrarianLegend : Module {
 		midiMapFromJson(json_object_get(rootJ, "mapMonLevel"), mapMonLevel);
 		midiMapFromJson(json_object_get(rootJ, "mapMonSource"), mapMonSource);
 		if ((v = json_object_get(rootJ, "midiInput"))) midiInput.fromJson(v);
+		syncBridgeNames();
 	}
 
 	void processMidi() {
@@ -1318,6 +1385,12 @@ struct LibrarianLegendWidget : ModuleWidget {
 		if (auto* m = dynamic_cast<LibrarianLegend*>(module)) {
 			m->commitPendingRename();
 			m->commitPendingStemRename();
+			if (!m->bridgeCapsWritten && !m->bridge.moduleId().empty()) {
+				m->bridge.writeCaps();
+				m->syncBridgeNames();
+				m->bridgeCapsWritten = true;
+			}
+			m->bridge.step(system::getTime());
 			std::string msg;
 			{
 				std::lock_guard<std::mutex> lock(m->statusMutex);
