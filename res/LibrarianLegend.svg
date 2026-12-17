@@ -7,4 +7,5 @@
   <text x="4" y="63" font-family="Arial, sans-serif" font-size="2.0" fill="#d8dee4">Timed record / auto-stop</text>
   <text x="31.5" y="66.5" font-family="Arial, sans-serif" font-size="1.8" fill="#d8dee4">Auto-stop</text>
   <text x="4" y="74" font-family="Arial, sans-serif" font-size="2.0" fill="#d8dee4">Recording / Monitor</text>
+  <text x="24.5" y="48.5" font-family="Arial, sans-serif" font-size="1.8" fill="#d8dee4">Bypass rec</text>
 </svg>

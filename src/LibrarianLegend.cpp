@@ -46,6 +46,7 @@ struct LibrarianLegend : Module {
 		RECORD_LENGTH_BARS_PARAM,
 		RECORD_LENGTH_BEATS_PARAM,
 		RECORD_AUTO_STOP_PARAM,
+		BYPASS_RECORDING_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -79,6 +80,7 @@ struct LibrarianLegend : Module {
 	};
 
 	std::string statusText = "Stopped";
+	std::string pendingInfo; // UI-thread dialog message (e.g. timed stop)
 	int autoStartDb = 0; // 0 off, else -40/-30/-20 (menu setting)
 	bool timedActive = false;
 	long timedPulsesRemaining = 0;
@@ -229,6 +231,7 @@ struct LibrarianLegend : Module {
 		configParam(RECORD_LENGTH_BEATS_PARAM, 0.f, 3.f, 0.f, "Timed Record Beats", " beats");
 		paramQuantities[RECORD_LENGTH_BEATS_PARAM]->snapEnabled = true;
 		configSwitch(RECORD_AUTO_STOP_PARAM, 0.f, 1.f, 0.f, "Timed Auto-Stop", {"Off", "On"});
+		configSwitch(BYPASS_RECORDING_PARAM, 0.f, 1.f, 1.f, "Bypass recording", {"Off", "On"});
 
 		configInput(POLY_STEM_INPUT, "Polyphonic stem input");
 		configInput(MASTER_LEFT_INPUT, "Master left input");
@@ -807,6 +810,7 @@ struct LibrarianLegend : Module {
 	}
 
 	bool requestStartRecording() {
+		if (bypassRecording()) { setStatus("Bypass recording is on"); return false; }
 		RecState st = recState.load();
 		if (st == STATE_RECORDING || st == STATE_STARTING) return true;
 		if (writerRunning.load()) return true;
@@ -915,6 +919,7 @@ struct LibrarianLegend : Module {
 	}
 
 	void beginArmOrRecord() {
+		if (bypassRecording()) { setStatus("Bypass recording is on"); return; }
 		// Arm is mandatory (owner decision 2026-12-12): no start path - panel
 		// Record button, external run/clock transport, or MIDI record mapping -
 		// may begin count-in or recording unless the module was armed first.
@@ -933,26 +938,33 @@ struct LibrarianLegend : Module {
 	}
 
 	void handleTransportTriggers() {
+		bool bypass = bypassRecording();
 		bool isExternal = params[TRANSPORT_SOURCE_PARAM].getValue() > 0.5f;
 		bool clockStartStop = params[CLOCK_START_STOP_ENABLE_PARAM].getValue() > 0.5f;
 		int clockMode = (int) std::round(params[CLOCK_TRANSPORT_MODE_PARAM].getValue()); // 0 both,1 start,2 stop
 		RecState st = recState.load();
 
-		if (armTrig.process(params[ARM_PARAM].getValue() > 0.5f)) {
-			if (st == STATE_STOPPED) { recState.store(STATE_ARMED); setStatus("Armed"); st = STATE_ARMED; }
-		}
-		if (recordTrig.process(params[RECORD_PARAM].getValue() > 0.5f)) {
-			if (st != STATE_RECORDING && st != STATE_COUNT_IN && st != STATE_STARTING) beginArmOrRecord();
-		}
-		if (stopTrig.process(params[STOP_PARAM].getValue() > 0.5f)) {
-			if (st != STATE_STOPPED) requestStopRecording();
-		}
+		bool armPressed = armTrig.process(params[ARM_PARAM].getValue() > 0.5f);
+		bool recPressed = recordTrig.process(params[RECORD_PARAM].getValue() > 0.5f);
+		bool stopPressed = stopTrig.process(params[STOP_PARAM].getValue() > 0.5f);
 
 		// External run/start-stop input
 		bool runHigh = inputs[RUN_START_STOP_INPUT].getVoltage() >= 1.f;
 		bool runEdge = runTrig.process(runHigh ? 1.f : 0.f);
 		bool runFell = (!runHigh && runGateHigh);
 		runGateHigh = runHigh;
+
+		if (bypass) return;
+
+		if (armPressed) {
+			if (st == STATE_STOPPED) { recState.store(STATE_ARMED); setStatus("Armed"); st = STATE_ARMED; }
+		}
+		if (recPressed) {
+			if (st != STATE_RECORDING && st != STATE_COUNT_IN && st != STATE_STARTING) beginArmOrRecord();
+		}
+		if (stopPressed) {
+			if (st != STATE_STOPPED) requestStopRecording();
+		}
 
 		st = recState.load();
 		if (isExternal && clockStartStop) {
@@ -1011,6 +1023,10 @@ struct LibrarianLegend : Module {
 				if (timedPulsesRemaining <= 0) {
 					timedActive = false;
 					timedStopAnnounce.store(true);
+					{
+						std::lock_guard<std::mutex> lock(statusMutex);
+						pendingInfo = "Timed recording stopped (recording length reached).";
+					}
 					requestStopRecording();
 				}
 			}
@@ -1025,6 +1041,10 @@ struct LibrarianLegend : Module {
 			if (timedPulsesRemaining <= 0) {
 				timedActive = false;
 				timedStopAnnounce.store(true);
+				{
+					std::lock_guard<std::mutex> lock(statusMutex);
+					pendingInfo = "Timed recording stopped (recording length reached).";
+				}
 				requestStopRecording();
 				break;
 			}
@@ -1147,6 +1167,7 @@ struct LibrarianLegend : Module {
 		params[RECORD_LENGTH_BARS_PARAM].setValue(0.f);
 		params[RECORD_LENGTH_BEATS_PARAM].setValue(0.f);
 		params[RECORD_AUTO_STOP_PARAM].setValue(0.f);
+		params[BYPASS_RECORDING_PARAM].setValue(1.f);
 		for (int i = 0; i < TOTAL_STEMS; i++) stemNames[i].clear();
 		enableAllStems();
 		clearMidiMaps();
@@ -1214,6 +1235,10 @@ struct LibrarianLegend : Module {
 		syncBridgeNames();
 	}
 
+	bool bypassRecording() {
+		return params[BYPASS_RECORDING_PARAM].getValue() > 0.5f;
+	}
+
 	void processMidi() {
 		midi::Message msg;
 		while (midiInput.tryPop(&msg, argsFrame)) {
@@ -1251,9 +1276,10 @@ struct LibrarianLegend : Module {
 			if (isCC) {
 				int cc = d1; int val = d2;
 				RecState st = recState.load();
-				if (match(mapArm, false, cc)) { if (val > 0 && st == STATE_STOPPED) { recState.store(STATE_ARMED); setStatus("Armed"); } }
-				else if (match(mapRecord, false, cc)) { if (val > 0 && st != STATE_RECORDING && st != STATE_COUNT_IN && st != STATE_STARTING) beginArmOrRecord(); }
-				else if (match(mapStop, false, cc)) { if (val > 0 && st != STATE_STOPPED) requestStopRecording(); }
+				bool bypass = bypassRecording();
+				if (match(mapArm, false, cc)) { if (!bypass && val > 0 && st == STATE_STOPPED) { recState.store(STATE_ARMED); setStatus("Armed"); } }
+				else if (match(mapRecord, false, cc)) { if (!bypass && val > 0 && st != STATE_RECORDING && st != STATE_COUNT_IN && st != STATE_STARTING) beginArmOrRecord(); }
+				else if (match(mapStop, false, cc)) { if (!bypass && val > 0 && st != STATE_STOPPED) requestStopRecording(); }
 				else if (match(mapStems, false, cc)) { params[RECORD_STEMS_PARAM].setValue(val >= 64 ? 1.f : 0.f); }
 				else if (match(mapMaster, false, cc)) { params[RECORD_MASTER_MIX_PARAM].setValue(val >= 64 ? 1.f : 0.f); }
 				else if (match(mapMonLevel, false, cc)) { params[MONITOR_LEVEL_PARAM].setValue(clamp((float)val / 127.f * 2.f, 0.f, 2.f)); }
@@ -1262,9 +1288,10 @@ struct LibrarianLegend : Module {
 			if (isNoteOn) {
 				int note = d1;
 				RecState st = recState.load();
-				if (match(mapArm, true, note)) { if (st == STATE_STOPPED) { recState.store(STATE_ARMED); setStatus("Armed"); } }
-				else if (match(mapRecord, true, note)) { if (st != STATE_RECORDING && st != STATE_COUNT_IN && st != STATE_STARTING) beginArmOrRecord(); }
-				else if (match(mapStop, true, note)) { if (st != STATE_STOPPED) requestStopRecording(); }
+				bool bypass = bypassRecording();
+				if (match(mapArm, true, note)) { if (!bypass && st == STATE_STOPPED) { recState.store(STATE_ARMED); setStatus("Armed"); } }
+				else if (match(mapRecord, true, note)) { if (!bypass && st != STATE_RECORDING && st != STATE_COUNT_IN && st != STATE_STARTING) beginArmOrRecord(); }
+				else if (match(mapStop, true, note)) { if (!bypass && st != STATE_STOPPED) requestStopRecording(); }
 				else if (match(mapStems, true, note)) { params[RECORD_STEMS_PARAM].setValue(params[RECORD_STEMS_PARAM].getValue() > 0.5f ? 0.f : 1.f); }
 				else if (match(mapMaster, true, note)) { params[RECORD_MASTER_MIX_PARAM].setValue(params[RECORD_MASTER_MIX_PARAM].getValue() > 0.5f ? 0.f : 1.f); }
 				else if (match(mapMonSource, true, note)) { params[MONITOR_SOURCE_PARAM].setValue(params[MONITOR_SOURCE_PARAM].getValue() > 0.5f ? 0.f : 1.f); }
@@ -1276,10 +1303,17 @@ struct LibrarianLegend : Module {
 		argsFrame++;
 		processMidi();
 		bool clockEdge = clockPulseTrig.process(inputs[CLOCK_INPUT].getVoltage());
+		const bool bypass = bypassRecording();
+		// Always consume transport triggers/gates so stale edges don't fire when bypass turns off.
 		handleTransportTriggers();
-		updateCountIn(args, clockEdge);
-		checkAutoStart(args);
-		updateTimedRecording(args, clockEdge);
+		if (!bypass) {
+			updateCountIn(args, clockEdge);
+			checkAutoStart(args);
+			updateTimedRecording(args, clockEdge);
+		} else {
+			autoHoldSamples = 0;
+			autoLatched = false;
+		}
 
 		float trim = clamp(params[MASTER_TRIM_PARAM].getValue(), 0.f, 2.f);
 		float mon = clamp(params[MONITOR_LEVEL_PARAM].getValue(), 0.f, 2.f);
@@ -1361,6 +1395,7 @@ struct LibrarianLegendWidget : ModuleWidget {
 		addParam(createParamCentered<RoundBlackSnapKnob>(Vec(18.f, 194.f), module, LibrarianLegend::RECORD_LENGTH_BARS_PARAM));
 		addParam(createParamCentered<RoundBlackSnapKnob>(Vec(48.f, 194.f), module, LibrarianLegend::RECORD_LENGTH_BEATS_PARAM));
 		addParam(createParamCentered<CKSS>(Vec(78.f, 194.f), module, LibrarianLegend::RECORD_AUTO_STOP_PARAM));
+		addParam(createParamCentered<CKSS>(Vec(108.f, 194.f), module, LibrarianLegend::BYPASS_RECORDING_PARAM));
 
 		// Recording options group
 		addParam(createParamCentered<CKSS>(Vec(18.f, 226.f), module, LibrarianLegend::RECORD_STEMS_PARAM));
@@ -1392,13 +1427,18 @@ struct LibrarianLegendWidget : ModuleWidget {
 			}
 			m->bridge.step(system::getTime());
 			std::string msg;
+			std::string info;
 			{
 				std::lock_guard<std::mutex> lock(m->statusMutex);
 				msg = m->pendingError;
 				m->pendingError.clear();
+				info = m->pendingInfo;
+				m->pendingInfo.clear();
 			}
 			if (!msg.empty())
 				osdialog_message(OSDIALOG_ERROR, OSDIALOG_OK, msg.c_str());
+			if (!info.empty())
+				osdialog_message(OSDIALOG_INFO, OSDIALOG_OK, info.c_str());
 		}
 	}
 
@@ -1415,7 +1455,7 @@ struct LibrarianLegendWidget : ModuleWidget {
 		}));
 		menu->addChild(createMenuItem("Choose output folder...", "", [=]() {
 			char* path = osdialog_file(OSDIALOG_OPEN_DIR, m->outputFolder.empty() ? NULL : m->outputFolder.c_str(), NULL, NULL);
-			if (path) { m->outputFolder = path; free(path); m->setStatus("Output folder set"); }
+			if (path) { m->outputFolder = path; free(path); m->setStatus(std::string("Folder: ") + m->outputFolder); }
 		}));
 		struct NameField : ui::TextField {
 			LibrarianLegend* module = nullptr;
