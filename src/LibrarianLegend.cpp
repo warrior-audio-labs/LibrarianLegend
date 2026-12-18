@@ -213,8 +213,7 @@ struct LibrarianLegend : Module {
 		configSwitch(TRANSPORT_SOURCE_PARAM, 0.f, 1.f, 0.f, "Transport source", {"Internal", "External clock"});
 		configSwitch(CLOCK_START_STOP_ENABLE_PARAM, 0.f, 1.f, 1.f, "Clock start/stop enable", {"Off", "On"});
 		configSwitch(CLOCK_TRANSPORT_MODE_PARAM, 0.f, 2.f, 0.f, "Clock transport mode", {"Start and stop", "Start only", "Stop only"});
-		configParam<StatusParamQuantity>(STATUS_PARAM, 0.f, 10.f, 0.f, "Status");
-		paramQuantities[STATUS_PARAM]->snapEnabled = true;
+		configButton<StatusParamQuantity>(STATUS_PARAM, "Status (read only)");
 
 		configSwitch(RECORD_STEMS_PARAM, 0.f, 1.f, 1.f, "Record stems", {"Off", "On"});
 		configSwitch(RECORD_MASTER_MIX_PARAM, 0.f, 1.f, 0.f, "Record master mix", {"Off", "On"});
@@ -1375,7 +1374,7 @@ struct LibrarianLegendWidget : ModuleWidget {
 		// Panel redesign (2026-12-12, Chunk 9): status first, 32px row pitch
 		// using the previously dead lower panel, grouped bands, creation order
 		// matches panel order. Panel narrowed 207 -> 127px (SVG follows).
-		addParam(createParamCentered<RoundBlackKnob>(Vec(18.f, 34.f), module, LibrarianLegend::STATUS_PARAM));
+		addParam(createParamCentered<VCVButton>(Vec(18.f, 34.f), module, LibrarianLegend::STATUS_PARAM));
 
 		// Transport group
 		addParam(createParamCentered<VCVButton>(Vec(18.f, 66.f), module, LibrarianLegend::ARM_PARAM));
